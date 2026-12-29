@@ -27,12 +27,13 @@ import jakarta.mail.internet.InternetAddress;
 import lombok.SneakyThrows;
 import org.apache.wicket.Component;
 import org.apache.wicket.ajax.AjaxRequestTarget;
-import org.apache.wicket.ajax.markup.html.AjaxLink;
 import org.apache.wicket.event.Broadcast;
 import org.apache.wicket.extensions.markup.html.basic.DefaultLinkParser;
 import org.apache.wicket.extensions.markup.html.basic.ILinkParser;
 import org.apache.wicket.extensions.markup.html.basic.LinkParser;
 import org.apache.wicket.extensions.markup.html.basic.SmartLinkMultiLineLabel;
+import org.apache.wicket.markup.head.IHeaderResponse;
+import org.apache.wicket.markup.head.OnDomReadyHeaderItem;
 import org.apache.wicket.markup.html.WebMarkupContainer;
 import org.apache.wicket.markup.html.basic.Label;
 import org.apache.wicket.markup.html.form.Form;
@@ -192,44 +193,67 @@ public class EventPanel extends BootstrapPanel<EventDetails> {
         addDropdownAction(AjaxAction.create(new ResourceModel("email.send.reminder", "Send Reminder"),
             FontAwesome6IconType.exclamation_s,
             this::remind));
-        addDropdownAction(id -> new AbstractAction(id,
+        addDropdownAction(id -> copyAction(id,
             new ResourceModel("email.copy", "Copy email addresses"),
-            FontAwesome6IconType.copy_s) {
-
-            @Override
-            protected AbstractLink link(String linkId) {
-                IModel<String> model = copyLinkModel();
-                return new AjaxLink<>(linkId) {
-
-                    @Override
-                    protected void onInitialize() {
-                        super.onInitialize();
-
-                        ClipboardJsBehavior clipboardJsBehavior = new ClipboardJsBehavior();
-                        clipboardJsBehavior.setText(model);
-                        add(clipboardJsBehavior);
-                    }
-
-                    @Override
-                    public void onClick(AjaxRequestTarget target) {
-                        ResourceModel message = new ResourceModel("email.copy.success", "Email addresses have been copied to the clipboard");
-                        Snackbar.show(target, message);
-                    }
-                };
-            }
-
-            private IModel<String> copyLinkModel() {
-                return acceptedParticipants
-                    .map(participants -> participants.stream()
-                        .map(Participant::getSinger)
-                        .map(EventPanel::create)
-                        .map(InternetAddress::toUnicodeString)
-                        .collect(Collectors.joining(",")));
-            }
-        });
+            acceptedParticipants.map(participants -> participants.stream()
+                .map(Participant::getSinger)
+                .map(EventPanel::create)
+                .map(InternetAddress::toUnicodeString)
+                .collect(Collectors.joining(","))),
+            new ResourceModel("email.copy.success", "Email addresses have been copied to the clipboard")));
+        addDropdownAction(id -> copyAction(id,
+            new ResourceModel("participants.copy", "Copy accepted participants for Google Sheets"),
+            acceptedParticipants.map(participants -> participants.stream()
+                .map(Participant::getSinger)
+                .map(this::spreadsheetRow)
+                .collect(Collectors.joining("\n"))),
+            new ResourceModel("participants.copy.success", "Participants copied to the clipboard")));
         addDropdownAction(AjaxAction.create(new ResourceModel("event.edit", "Edit Event"),
             FontAwesome6IconType.pencil_s,
             this::edit));
+    }
+
+    private AbstractAction copyAction(String id, IModel<String> label, IModel<String> text, IModel<String> success) {
+        return new AjaxAction(id, label, FontAwesome6IconType.copy_s) {
+            @Override
+            protected AbstractLink link(String linkId) {
+                AbstractLink link = super.link(linkId);
+                link.add(new ClipboardJsBehavior() {
+                    @Override
+                    public void onConfigure(Component component) {
+                        super.onConfigure(component);
+                        component.setEnabled(!acceptedParticipants.getObject().isEmpty());
+                    }
+
+                    @Override
+                    protected void initializeClipboardJs(IHeaderResponse response, Component component) {
+                        // Bind to the current link so Ajax replacements don't accumulate document listeners.
+                        if (component.isEnabledInHierarchy()) {
+                            response.render(OnDomReadyHeaderItem.forScript(
+                                "new ClipboardJS(document.getElementById('" + component.getMarkupId() + "'))"));
+                        }
+                    }
+                }.setText(text));
+                link.add(new UpdateOnEventBehavior<>(ParticipantTableUpdateIntent.class));
+                return link;
+            }
+
+            @Override
+            protected void onClick(AjaxRequestTarget target) {
+                Snackbar.show(target, success);
+            }
+        };
+    }
+
+    private String spreadsheetRow(Singer singer) {
+        String voice = singer.getVoice() == null ? "" : getString("Voice." + singer.getVoice().name());
+        return String.join("\t", cell(singer.getLastName()), cell(singer.getFirstName()), voice);
+    }
+
+    // Keep names in one cell and paste them as text even if they start like a formula.
+    private static String cell(String name) {
+        String value = name.replaceAll("[\t\r\n]+", " ").strip();
+        return !value.isEmpty() && "=+-@".indexOf(value.charAt(0)) >= 0 ? "'" + value : value;
     }
 
     @SneakyThrows
